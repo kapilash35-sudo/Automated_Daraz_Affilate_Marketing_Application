@@ -1,5 +1,6 @@
 import { FastifyPluginAsync } from 'fastify';
 import { prisma } from '../config/prisma.js';
+import { CANCELLED_ORDER_STATUSES } from './darazPostbackRoutes.js';
 
 // Converts UTC Date to Sri Lanka / India Standard Time (Asia/Colombo: UTC+5:30)
 const toLocalColomboDate = (utcDate: Date): Date => {
@@ -195,7 +196,8 @@ export const analyticsRoutes: FastifyPluginAsync = async (fastify) => {
       const conversionRate = parseFloat(query?.conversionRate || '0.025'); // 2.5% default
       const avgCommission = parseFloat(query?.avgCommission || '380'); // Rs 380 default (~$1.25)
 
-      // 1. Metric Counts & Real Webhook Orders
+      // 1. Metric Counts & Real Webhook Orders (excluding cancelled/returned orders from totals)
+      const activeOrderFilter = { status: { notIn: CANCELLED_ORDER_STATUSES } };
       const [totalDeals, totalSent, totalClicks, allPosts, realOrdersCount, realOrderSums, recentOrders] = await Promise.all([
         prisma.post.count({ where: { type: 'DARAZ' } }),
         prisma.post.count({ where: { type: 'DARAZ', status: 'SENT' } }),
@@ -204,8 +206,9 @@ export const analyticsRoutes: FastifyPluginAsync = async (fastify) => {
           where: { type: 'DARAZ' },
           select: { clicksCount: true, rawPayload: true },
         }),
-        prisma.darazOrder.count(),
+        prisma.darazOrder.count({ where: activeOrderFilter }),
         prisma.darazOrder.aggregate({
+          where: activeOrderFilter,
           _sum: {
             orderAmount: true,
             commissionAmount: true,

@@ -10,7 +10,7 @@ import {
   Smartphone,
   Sparkles,
   ShieldCheck,
-  Layers,
+  XCircle,
 } from 'lucide-react';
 import { DarazOrderRecord } from '../lib/types';
 
@@ -89,10 +89,12 @@ export function LiveOrdersTable({ orders = [] }: LiveOrdersTableProps) {
             </thead>
             <tbody className="divide-y divide-slate-100 text-sm">
               {orders.map((o) => {
-                const isPaid = ['Order', 'Delivered', 'Paid', 'Approved', 'Fulfilled'].includes(o.status);
+                const normalizedStatus = o.status.trim().toLowerCase();
+                const isCancelled = ['returned', 'cancelled', 'canceled', 'rejected', 'invalid', 'failed', 'refunded'].includes(normalizedStatus);
+                const isPaid = !isCancelled && ['order', 'delivered', 'paid', 'approved', 'fulfilled'].includes(normalizedStatus);
                 const isSinhala = o.language === 'SINHALA';
                 return (
-                  <tr key={o.id} className="hover:bg-slate-50/80 transition-colors">
+                  <tr key={o.id} className={`transition-colors ${isCancelled ? 'bg-rose-50/30 hover:bg-rose-50/50' : 'hover:bg-slate-50/80'}`}>
                     <td className="py-3.5 px-4">
                       <div className="font-mono text-xs font-bold text-slate-800">
                         {o.orderId}
@@ -142,16 +144,16 @@ export function LiveOrdersTable({ orders = [] }: LiveOrdersTableProps) {
                       )}
                     </td>
 
-                    <td className="py-3.5 px-4 text-right font-semibold text-slate-700">
+                    <td className={`py-3.5 px-4 text-right font-semibold ${isCancelled ? 'text-slate-400 line-through' : 'text-slate-700'}`}>
                       {o.orderAmount > 0 ? `Rs. ${o.orderAmount.toLocaleString('en-US', { minimumFractionDigits: 2 })}` : '—'}
                     </td>
 
                     <td className="py-3.5 px-4 text-right">
-                      <div className="font-bold text-emerald-600">
+                      <div className={`font-bold ${isCancelled ? 'text-rose-400 line-through' : 'text-emerald-600'}`}>
                         {o.commissionAmount > 0 ? `Rs. ${o.commissionAmount.toLocaleString('en-US', { minimumFractionDigits: 2 })}` : '—'}
                       </div>
                       {o.commissionRate ? (
-                        <div className="text-[10px] text-emerald-500 font-medium">
+                        <div className={`text-[10px] font-medium ${isCancelled ? 'text-slate-400' : 'text-emerald-500'}`}>
                           {(o.commissionRate * 100).toFixed(1)}% rate
                         </div>
                       ) : null}
@@ -160,12 +162,20 @@ export function LiveOrdersTable({ orders = [] }: LiveOrdersTableProps) {
                     <td className="py-3.5 px-4 text-center">
                       <span
                         className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold ${
-                          isPaid
-                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                            : 'bg-amber-50 text-amber-700 border border-amber-200'
+                          isCancelled
+                            ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                            : isPaid
+                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              : 'bg-amber-50 text-amber-700 border border-amber-200'
                         }`}
                       >
-                        {isPaid ? <CheckCircle2 className="w-3 h-3 text-emerald-500" /> : <Clock className="w-3 h-3 text-amber-500" />}
+                        {isCancelled ? (
+                          <XCircle className="w-3 h-3 text-rose-500" />
+                        ) : isPaid ? (
+                          <CheckCircle2 className="w-3 h-3 text-emerald-500" />
+                        ) : (
+                          <Clock className="w-3 h-3 text-amber-500" />
+                        )}
                         {o.status}
                       </span>
                     </td>

@@ -1,7 +1,37 @@
 import { FastifyPluginAsync } from 'fastify';
 import { prisma } from '../config/prisma.js';
 import { SettingsService } from '../services/settingsService.js';
+import { AdminChatService } from '../services/adminChatService.js';
 import { wahaClient } from '../services/wahaClient.js';
+
+export const CANCELLED_ORDER_STATUSES = [
+  'Returned',
+  'returned',
+  'RETURNED',
+  'Cancelled',
+  'cancelled',
+  'CANCELLED',
+  'Canceled',
+  'canceled',
+  'CANCELED',
+  'Rejected',
+  'rejected',
+  'REJECTED',
+  'Invalid',
+  'invalid',
+  'INVALID',
+  'Failed',
+  'failed',
+  'FAILED',
+  'Refunded',
+  'refunded',
+  'REFUNDED',
+];
+
+export function isCancelledOrderStatus(status?: string | null): boolean {
+  if (!status) return false;
+  return CANCELLED_ORDER_STATUSES.includes(status.trim());
+}
 
 export const darazPostbackRoutes: FastifyPluginAsync = async (fastify) => {
   /**
@@ -96,8 +126,16 @@ export const darazPostbackRoutes: FastifyPluginAsync = async (fastify) => {
       const currency = params.currency || params._p_currency || 'LKR';
       const status = params.status || params._p_status || params.type || 'Order';
 
-      // 2. Resolve Associated Deal/Post in Database (if sub_id1 / post_id provided)
-      let resolvedPostId: string | null = null;
+      // 2. Check existing order & Resolve Associated Deal/Post in Database
+      const existingOrder = await prisma.darazOrder.findUnique({
+        where: { orderId },
+      });
+
+      const isNewOrder = !existingOrder;
+      const wasCancelled = existingOrder ? isCancelledOrderStatus(existingOrder.status) : false;
+      const isNowCancelled = isCancelledOrderStatus(status);
+
+      let resolvedPostId: string | null = existingOrder?.postId || null;
       if (subId && typeof subId === 'string' && subId.trim().length > 0) {
         const matchingPost = await prisma.post.findUnique({
           where: { id: subId.trim() },
@@ -106,15 +144,48 @@ export const darazPostbackRoutes: FastifyPluginAsync = async (fastify) => {
 
         if (matchingPost) {
           resolvedPostId = matchingPost.id;
+        }
+      }
 
-          // Increment Post Attribution counters if not a mock test
-          if (!isTestOrder) {
+      if (resolvedPostId && !isTestOrder) {
+        const matchingPost = await prisma.post.findUnique({
+          where: { id: resolvedPostId },
+          select: { id: true, ordersCount: true, actualRevenue: true, actualCommission: true },
+        });
+
+        if (matchingPost) {
+          if (isNewOrder && !isNowCancelled) {
+            // Brand new confirmed order -> increment Post attribution
             await prisma.post.update({
               where: { id: matchingPost.id },
               data: {
                 ordersCount: { increment: 1 },
                 actualRevenue: { increment: orderAmount },
                 actualCommission: { increment: commissionAmount },
+              },
+            });
+          } else if (!isNewOrder && !wasCancelled && isNowCancelled) {
+            // Existing order got Cancelled / Returned -> deduct previously attributed amounts
+            const revToDeduct = existingOrder.orderAmount || orderAmount;
+            const commToDeduct = existingOrder.commissionAmount || commissionAmount;
+            await prisma.post.update({
+              where: { id: matchingPost.id },
+              data: {
+                ordersCount: Math.max(0, matchingPost.ordersCount - 1),
+                actualRevenue: Math.max(0, matchingPost.actualRevenue - revToDeduct),
+                actualCommission: Math.max(0, matchingPost.actualCommission - commToDeduct),
+              },
+            });
+          } else if (!isNewOrder && wasCancelled && !isNowCancelled) {
+            // Previously cancelled order was reinstated -> re-add attribution
+            const revToAdd = orderAmount > 0 ? orderAmount : existingOrder.orderAmount;
+            const commToAdd = commissionAmount > 0 ? commissionAmount : existingOrder.commissionAmount;
+            await prisma.post.update({
+              where: { id: matchingPost.id },
+              data: {
+                ordersCount: { increment: 1 },
+                actualRevenue: { increment: revToAdd },
+                actualCommission: { increment: commToAdd },
               },
             });
           }
@@ -148,6 +219,7 @@ export const darazPostbackRoutes: FastifyPluginAsync = async (fastify) => {
         },
         update: {
           status,
+          postId: resolvedPostId || undefined,
           subOrderId: subOrderId || undefined,
           category1: category1 || undefined,
           category2: category2 || undefined,
@@ -160,37 +232,63 @@ export const darazPostbackRoutes: FastifyPluginAsync = async (fastify) => {
       });
 
       fastify.log.info(
-        `[DarazPostback] Upserted order ${orderId} (Status: ${status}, Comm: ${commissionAmount} ${currency}, Post: ${resolvedPostId || 'None'})`
+        `[DarazPostback] Upserted order ${orderId} (Status: ${status}, New: ${isNewOrder}, Cancelled: ${isNowCancelled}, Comm: ${commissionAmount} ${currency}, Post: ${resolvedPostId || 'None'})`
       );
 
       // 4. Notify Admin on WhatsApp in Real-Time (Skip automated spam on test orders)
       if (!isTestOrder) {
         try {
-          const adminPhone = await SettingsService.get('authorizedAdminPhone');
-          if (adminPhone) {
-            const cleanPhone = adminPhone.replace(/\D/g, '');
-            const adminChatId = cleanPhone.includes('@') ? cleanPhone : `${cleanPhone}@c.us`;
+          let adminChatId = await AdminChatService.getAdminChatId();
+          if (!adminChatId) {
+            const fallbackPhone = await SettingsService.get('authorizedAdminPhone');
+            if (fallbackPhone) {
+              const cleanPhone = fallbackPhone.replace(/\D/g, '');
+              adminChatId = cleanPhone.includes('@') ? cleanPhone : `${cleanPhone}@c.us`;
+            }
+          }
 
-            const amountFormatted = orderAmount > 0 ? `Rs. ${orderAmount.toLocaleString('en-US', { minimumFractionDigits: 2 })}` : '—';
-            const commFormatted = commissionAmount > 0 ? `Rs. ${commissionAmount.toLocaleString('en-US', { minimumFractionDigits: 2 })}` : '—';
+          if (adminChatId) {
+            const effectiveAmount = orderAmount > 0 ? orderAmount : existingOrder?.orderAmount || 0;
+            const effectiveComm = commissionAmount > 0 ? commissionAmount : existingOrder?.commissionAmount || 0;
+            const amountFormatted = effectiveAmount > 0 ? `Rs. ${effectiveAmount.toLocaleString('en-US', { minimumFractionDigits: 2 })}` : '—';
+            const commFormatted = effectiveComm > 0 ? `Rs. ${effectiveComm.toLocaleString('en-US', { minimumFractionDigits: 2 })}` : '—';
             const rateFormatted = commissionRate > 0 ? ` (${(commissionRate * 100).toFixed(1)}%)` : '';
-            const channelText = language === 'SINHALA' ? 'KH Daraz [SINHALA]' : 'KH Daraz [TAMIL]';
-            const deviceText = deviceOs ? `${deviceOs} (${platform || 'App'})` : 'Mobile/App';
+            const resolvedLang = language || existingOrder?.language || 'TAMIL';
+            const channelText = resolvedLang === 'SINHALA' ? 'KH Daraz [SINHALA]' : 'KH Daraz [TAMIL]';
+            const resolvedOs = deviceOs || existingOrder?.deviceOs;
+            const resolvedPlatform = platform || existingOrder?.platform;
+            const deviceText = resolvedOs ? `${resolvedOs} (${resolvedPlatform || 'App'})` : 'Mobile/App';
+            const resolvedItem = itemName || existingOrder?.itemName;
+            const resolvedCat1 = category1 || existingOrder?.category1;
+            const resolvedCat2 = category2 || existingOrder?.category2;
+
+            let headerTitle = '🎉 *புதிய Daraz ஆர்டர் பதிவாகியுள்ளது!*';
+            let footerNote = '_Daraz Affiliate Real-time Webhook_';
+
+            if (isNowCancelled) {
+              headerTitle = '❌ *Daraz ஆர்டர் ரத்து / Return செய்யப்பட்டது!*';
+              footerNote = '💡 _இந்த ஆர்டருக்கான கமிஷன் Dashboard கணக்கிலிருந்து கழிக்கப்பட்டது._';
+            } else if (!isNewOrder) {
+              headerTitle = `🔄 *Daraz ஆர்டர் நிலை மாற்றம் (${existingOrder.status} ➡️ ${status})*`;
+            }
 
             const alertMsg =
-              `🎉 *புதிய Daraz ஆர்டர் பதிவாகியுள்ளது!*\n\n` +
+              `${headerTitle}\n\n` +
               `📦 *Order ID:* \`${orderId}\`\n` +
-              (itemName ? `🛍️ *பொருள்:* ${itemName}\n` : '') +
-              (category1 ? `📂 *பிரிவு:* ${category1}${category2 ? ` > ${category2}` : ''}\n` : '') +
+              (resolvedItem ? `🛍️ *பொருள்:* ${resolvedItem}\n` : '') +
+              (resolvedCat1 ? `📂 *பிரிவு:* ${resolvedCat1}${resolvedCat2 ? ` > ${resolvedCat2}` : ''}\n` : '') +
               `💰 *விற்பனை தொகை:* ${amountFormatted}\n` +
-              `💵 *உங்கள் கமிஷன்:* ${commFormatted}${rateFormatted}\n` +
+              `💵 *${isNowCancelled ? 'கழிக்கப்பட்ட கமிஷன்' : 'உங்கள் கமிஷன்'}:* ${isNowCancelled ? '-' : ''}${commFormatted}${rateFormatted}\n` +
               `👥 *சேனல்:* ${channelText}\n` +
               `📱 *சாதனம்:* ${deviceText}\n` +
               (isNewUser ? `⭐ *வாடிக்கையாளர்:* புதிய பயனர் (New User!)\n` : '') +
               `⚡ *நிலை:* ${status}\n\n` +
-              `_Daraz Affiliate Real-time Webhook_`;
+              footerNote;
 
             await wahaClient.sendTextMessage(adminChatId, alertMsg);
+            fastify.log.info(`[DarazPostback] Sent WhatsApp alert to Admin (${adminChatId}) for order ${orderId}`);
+          } else {
+            fastify.log.warn('[DarazPostback] Admin phone not configured in SystemSetting (adminPhone); skipping WhatsApp alert.');
           }
         } catch (notifyErr: any) {
           fastify.log.warn(`[DarazPostback] WhatsApp admin notification failed: ${notifyErr.message}`);
@@ -241,11 +339,14 @@ export const darazPostbackRoutes: FastifyPluginAsync = async (fastify) => {
       const totalOrders = await prisma.darazOrder.count();
       const confirmedOrders = await prisma.darazOrder.count({
         where: {
-          status: { in: ['Order', 'Delivered', 'Paid', 'Approved', 'Fulfilled'] },
+          status: { notIn: CANCELLED_ORDER_STATUSES },
         },
       });
 
       const totals = await prisma.darazOrder.aggregate({
+        where: {
+          status: { notIn: CANCELLED_ORDER_STATUSES },
+        },
         _sum: {
           orderAmount: true,
           commissionAmount: true,
