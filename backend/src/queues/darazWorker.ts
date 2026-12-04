@@ -6,7 +6,6 @@ import { copywritingService } from '../services/copywritingService.js';
 import { posterService } from '../services/posterService.js';
 import { wahaClient } from '../services/wahaClient.js';
 import { SettingsService } from '../services/settingsService.js';
-import { attachDarazSubTracking } from '../services/darazExtractor.js';
 import { DarazJobData } from './queueManager.js';
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -34,10 +33,8 @@ export function createDarazWorker() {
 
       const payload: any = post.rawPayload || {};
 
-      // 2. Resolve URLs (Direct Daraz Affiliate URL with Auto-Tracking Sub-IDs)
+      // 2. Resolve URLs (Use Direct Original Daraz Affiliate URL as-is)
       const directAffiliateUrl = payload.exactAffiliateUrl || payload.affiliateUrl || payload.url || post.sourceRef || '';
-      const trackedTamilUrl = attachDarazSubTracking(directAffiliateUrl, postId, 'TAMIL');
-      const trackedSinhalaUrl = attachDarazSubTracking(directAffiliateUrl, postId, 'SINHALA');
 
       const communityInviteUrl = await SettingsService.get('communityInviteUrl');
       const communityInviteUrlSinhala = await SettingsService.get('communityInviteUrlSinhala');
@@ -53,8 +50,8 @@ export function createDarazWorker() {
           originalPrice: payload.originalPrice,
           discountPrice: payload.discountPrice || payload.price,
           discountPercentage: payload.discountPercentage,
-          affiliateRedirectUrl: trackedTamilUrl,
-          affiliateRedirectUrlSinhala: trackedSinhalaUrl,
+          affiliateRedirectUrl: directAffiliateUrl,
+          affiliateRedirectUrlSinhala: directAffiliateUrl,
           productDetails: payload.productDetails || payload.description,
           category: payload.category,
           communityInviteUrl: communityInviteUrl || undefined,
@@ -74,8 +71,8 @@ export function createDarazWorker() {
         return t;
       };
 
-      formattedTextTamil = sanitizeCopy(formattedTextTamil, trackedTamilUrl);
-      formattedTextSinhala = sanitizeCopy(formattedTextSinhala, trackedSinhalaUrl);
+      formattedTextTamil = sanitizeCopy(formattedTextTamil, directAffiliateUrl);
+      formattedTextSinhala = sanitizeCopy(formattedTextSinhala, directAffiliateUrl);
 
       // 4. Find Active Destination Groups for DARAZ
       const destinationGroups = await prisma.group.findMany({
