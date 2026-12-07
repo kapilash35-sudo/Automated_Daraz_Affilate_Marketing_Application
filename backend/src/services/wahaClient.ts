@@ -316,7 +316,7 @@ export class WahaClient {
   async ensureWebhookConfigured(sessionName?: string): Promise<boolean> {
     try {
       const session = sessionName || (await this.getActiveSession());
-      const webhookUrl = 'http://waha_backend:4000/api/webhooks/waha/incoming';
+      const webhookUrl = 'http://daraz-backend:4000/api/webhooks/waha/incoming';
       const status = await this.getSessionStatus(session);
       const existingWebhooks = (status?.config as any)?.webhooks || [];
       const hasHook = existingWebhooks.some((w: any) => w.url === webhookUrl);
