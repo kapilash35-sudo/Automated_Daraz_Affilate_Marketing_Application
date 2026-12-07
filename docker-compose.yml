@@ -68,7 +68,7 @@ services:
       WAHA_ZIPPER: "false"
       WAHA_PRINT_QR: "true"
       WHATSAPP_START_SESSION: "default"
-      WHATSAPP_HOOK_URL: "http://backend:4000/api/webhooks/waha/incoming"
+      WHATSAPP_HOOK_URL: "http://waha_backend:4000/api/webhooks/waha/incoming"
       WHATSAPP_HOOK_EVENTS: "message,poll.vote,session.status"
       WHATSAPP_DEFAULT_ENGINE: "WEBJS"
       WHATSAPP_API_KEY: ${WAHA_API_KEY:-waha_secret_key}
