@@ -26,12 +26,15 @@ export class CopywritingService {
   private fallbackModels: string[];
 
   constructor() {
-    this.model = env.GEMINI_MODEL || 'gemini-2.5-flash';
+    this.model = env.GEMINI_MODEL || 'gemini-3.5-flash';
     const candidates = [
       this.model,
-      'gemini-2.5-flash',
-      'gemini-2.5-flash-lite',
-      'gemini-2.0-flash',
+      'gemini-3.5-flash-lite',
+      'gemini-3.8-flash',
+      'gemini-3.7-flash',
+      'gemini-3.1-flash-lite',
+      'gemini-flash-latest',
+      'gemini-flash-lite-latest',
     ];
     this.fallbackModels = Array.from(new Set(candidates.filter(Boolean)));
 
