@@ -23,9 +23,18 @@ export interface DarazCopywritingInput {
 export class CopywritingService {
   private ai: GoogleGenAI | null = null;
   private model: string;
+  private fallbackModels: string[];
 
   constructor() {
-    this.model = env.GEMINI_MODEL || 'gemini-3.8-flash';
+    this.model = env.GEMINI_MODEL || 'gemini-2.5-flash';
+    const candidates = [
+      this.model,
+      'gemini-2.5-flash',
+      'gemini-2.5-flash-lite',
+      'gemini-2.0-flash',
+    ];
+    this.fallbackModels = Array.from(new Set(candidates.filter(Boolean)));
+
     if (env.GEMINI_API_KEY && env.GEMINI_API_KEY !== 'your_gemini_api_key_here') {
       try {
         this.ai = new GoogleGenAI({ apiKey: env.GEMINI_API_KEY });
@@ -33,6 +42,37 @@ export class CopywritingService {
         console.warn('[CopywritingService] Failed to initialize GoogleGenAI client:', err.message);
       }
     }
+  }
+
+  /**
+   * Calls Gemini with automatic model fallback on 429 (quota) / 503 (overload) / 404 errors.
+   */
+  private async generateWithFallback(
+    prompt: string,
+    config: { temperature?: number; responseMimeType?: string } = {}
+  ): Promise<string | null> {
+    if (!this.ai) return null;
+
+    for (const modelName of this.fallbackModels) {
+      try {
+        const response = await this.ai.models.generateContent({
+          model: modelName,
+          contents: prompt,
+          config,
+        });
+        const text = response.text?.trim();
+        if (text) {
+          if (modelName !== this.model) {
+            console.log(`[CopywritingService] Succeeded using fallback model: ${modelName}`);
+          }
+          return text;
+        }
+      } catch (err: any) {
+        const msg = err?.message || String(err);
+        console.warn(`[CopywritingService] Model ${modelName} failed: ${msg.slice(0, 180)}`);
+      }
+    }
+    return null;
   }
 
   /**
@@ -61,20 +101,8 @@ WHATSAPP FORMATTING REQUIREMENTS:
 
 Return ONLY the formatted WhatsApp message text. Do not wrap in markdown code blocks.`;
 
-    try {
-      const response = await this.ai.models.generateContent({
-        model: this.model,
-        contents: prompt,
-        config: {
-          temperature: 0.3,
-        },
-      });
-
-      return response.text?.trim() || this.formatNewsFallback(input);
-    } catch (err: any) {
-      console.error('[CopywritingService] Error calling Gemini for news copywriting:', err.message);
-      return this.formatNewsFallback(input);
-    }
+    const text = await this.generateWithFallback(prompt, { temperature: 0.3 });
+    return text || this.formatNewsFallback(input);
   }
 
   /**
@@ -136,20 +164,8 @@ CRITICAL COPYWRITING & TONE RULES:
 
 Return ONLY the final WhatsApp message text. Do not wrap in markdown code fences or backticks.`;
 
-    try {
-      const response = await this.ai.models.generateContent({
-        model: this.model,
-        contents: prompt,
-        config: {
-          temperature: 0.65,
-        },
-      });
-
-      return response.text?.trim() || this.formatDarazFallback(input);
-    } catch (err: any) {
-      console.error('[CopywritingService] Error calling Gemini for Daraz copywriting:', err.message);
-      return this.formatDarazFallback(input);
-    }
+    const text = await this.generateWithFallback(prompt, { temperature: 0.65 });
+    return text || this.formatDarazFallback(input);
   }
 
   /**
@@ -214,24 +230,13 @@ CRITICAL COPYWRITING & TONE RULES:
 
 Return ONLY the final WhatsApp message text. Do not wrap in markdown code fences or backticks.`;
 
-    try {
-      const response = await this.ai.models.generateContent({
-        model: this.model,
-        contents: prompt,
-        config: {
-          temperature: 0.65,
-        },
-      });
-
-      return response.text?.trim() || this.formatDarazSinhalaFallback(input);
-    } catch (err: any) {
-      console.error('[CopywritingService] Error calling Gemini for Daraz Sinhala copywriting:', err.message);
-      return this.formatDarazSinhalaFallback(input);
-    }
+    const text = await this.generateWithFallback(prompt, { temperature: 0.65 });
+    return text || this.formatDarazSinhalaFallback(input);
   }
 
   /**
-   * Generates both Tamil and Sinhala promotional copies in parallel.
+   * Generates both Tamil and Sinhala promotional copies in a SINGLE Gemini API call
+   * (halves quota usage) with automatic multi-model fallback.
    */
   async generateBilingualDarazDeals(
     input: DarazCopywritingInput & { affiliateRedirectUrlSinhala?: string }
@@ -240,11 +245,69 @@ Return ONLY the final WhatsApp message text. Do not wrap in markdown code fences
       ? { ...input, affiliateRedirectUrl: input.affiliateRedirectUrlSinhala }
       : input;
 
-    const [tamilText, sinhalaText] = await Promise.all([
-      this.formatDarazDealForWhatsApp(input),
-      this.formatDarazDealSinhalaForWhatsApp(sinhalaInput),
-    ]);
-    return { tamilText, sinhalaText };
+    if (!this.ai) {
+      return {
+        tamilText: this.formatDarazFallback(input),
+        sinhalaText: this.formatDarazSinhalaFallback(sinhalaInput),
+      };
+    }
+
+    const sinhalaCommunityUrl = input.communityInviteUrlSinhala || input.communityInviteUrl;
+
+    const prompt = `You are an expert e-commerce affiliate marketing copywriter for Daraz Sri Lanka.
+Generate TWO catchy, high-converting WhatsApp deal alerts for the SAME product in ONE JSON response:
+1. "tamilText": Natural, friendly Tamil mixed with everyday English shopping terms (Tanglish).
+2. "sinhalaText": Natural, friendly Sinhala mixed with everyday English shopping terms (Singlish).
+
+PRODUCT DETAILS:
+Title: ${input.title}
+Original Price: ${input.originalPrice ? `Rs. ${input.originalPrice}` : 'N/A'}
+Offer Price: ${input.discountPrice ? `Rs. ${input.discountPrice}` : 'N/A'}
+Discount: ${input.discountPercentage ? `${input.discountPercentage}% OFF` : 'Super Deal!'}
+Tracking Link (Tamil): ${input.affiliateRedirectUrl}
+Tracking Link (Sinhala): ${sinhalaInput.affiliateRedirectUrl}
+Features/Details: ${input.productDetails || 'High quality product'}
+Tamil Group Link: ${input.communityInviteUrl || 'N/A'}
+Sinhala Group Link: ${sinhalaCommunityUrl || 'N/A'}
+
+RULES FOR BOTH MESSAGES:
+- Start with a unique, exciting product-specific hook headline with emojis (e.g. 🔥 *Budget Gadget Alert!*, 💥 *Crazy Price Drop Alert!*).
+- Include clear pricing breakdown (❌ Original Price, ✅ *Offer Price*, 🔥 *Discount*).
+- Include 2-3 crisp bullet points explaining why it's worth buying.
+- Include the EXACT Tracking Link unchanged (${input.affiliateRedirectUrl} in tamilText, ${sinhalaInput.affiliateRedirectUrl} in sinhalaText).
+- If Group Link is not N/A, include a short invite CTA at the bottom with the exact group URL.
+- Use WhatsApp markdown (*bold*, _italics_) and clean spacing.
+
+Respond in valid JSON ONLY:
+{
+  "tamilText": "...",
+  "sinhalaText": "..."
+}`;
+
+    const jsonStr = await this.generateWithFallback(prompt, {
+      responseMimeType: 'application/json',
+      temperature: 0.65,
+    });
+
+    if (jsonStr) {
+      try {
+        const parsed = JSON.parse(jsonStr);
+        const tamilText = typeof parsed?.tamilText === 'string' && parsed.tamilText.trim()
+          ? parsed.tamilText.trim()
+          : this.formatDarazFallback(input);
+        const sinhalaText = typeof parsed?.sinhalaText === 'string' && parsed.sinhalaText.trim()
+          ? parsed.sinhalaText.trim()
+          : this.formatDarazSinhalaFallback(sinhalaInput);
+        return { tamilText, sinhalaText };
+      } catch (parseErr: any) {
+        console.warn('[CopywritingService] Bilingual JSON parse failed, using fallbacks:', parseErr.message);
+      }
+    }
+
+    return {
+      tamilText: this.formatDarazFallback(input),
+      sinhalaText: this.formatDarazSinhalaFallback(sinhalaInput),
+    };
   }
 
   // Fallback templates when Gemini API key is not present
@@ -330,16 +393,10 @@ Respond in exact JSON format only:
   "bullets": ["Point 1", "Point 2", "Point 3", "Point 4"]
 }`;
 
-      const response = await this.ai.models.generateContent({
-        model: this.model,
-        contents: prompt,
-        config: {
-          responseMimeType: 'application/json',
-          temperature: 0.2,
-        },
+      const jsonStr = await this.generateWithFallback(prompt, {
+        responseMimeType: 'application/json',
+        temperature: 0.2,
       });
-
-      const jsonStr = response.text?.trim();
       if (!jsonStr) return null;
       const parsed = JSON.parse(jsonStr);
       if (parsed && parsed.shortTitle && Array.isArray(parsed.bullets) && parsed.bullets.length >= 3) {
